@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-11-30
+
+### Fixed
+- Each node now writes its state file atomically and syncs the directories involved, so a crash, termination, or power loss during a write can no longer leave an empty or partial state file or lose an acknowledged promise.
+
+### Changed
+- `paxos --version` now prints the program's proper name, `Paxos`.
+- The installation script now installs the latest release by default.
+- Dependencies and development tooling have been updated.
+
 ## [1.1.0] - 2026-04-05
 
 ### Fixed
