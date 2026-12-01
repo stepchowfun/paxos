@@ -4,7 +4,7 @@ use std::{
     fs::create_dir_all,
     io::{self, Write},
     net::SocketAddr,
-    path::Path,
+    path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
 use tokio::{fs::File, io::AsyncReadExt, task::spawn_blocking};
@@ -66,13 +66,34 @@ pub async fn write(state: &Durable, path: &Path) -> io::Result<()> {
     // The `unwrap` is safe because serialization should never fail.
     let payload = serde_json::to_vec(&state).unwrap();
 
+    // Determine the state file's directory, where an empty path refers to the working directory.
     // The `unwrap` is safe due to [ref:data_file_path_has_parent].
-    let parent = path.parent().unwrap().to_owned();
+    let non_empty = |directory: &Path| {
+        if directory.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            directory.to_owned()
+        }
+    };
+    let parent = non_empty(path.parent().unwrap());
     let path = path.to_owned();
 
     // These file operations block, so they run off the async runtime's worker threads.
     spawn_blocking(move || {
-        // Create the ancestor directories, then durably write a temporary file and rename it over
+        // Find the directories to sync after the state file is replaced: the state file's
+        // directory, which the rename changes, and each directory that gains an entry when a
+        // missing descendant is created. This stops at the first ancestor that already exists.
+        let mut directories_to_sync = vec![parent.clone()];
+        let mut directory = parent.clone();
+        while !directory.exists() {
+            let Some(ancestor) = directory.parent() else {
+                break;
+            };
+            directory = non_empty(ancestor);
+            directories_to_sync.push(directory.clone());
+        }
+
+        // Create the missing directories, then durably write a temporary file and rename it over
         // the state file.
         create_dir_all(&parent)?;
         let mut temp_file = NamedTempFile::new_in(&parent)?;
@@ -80,10 +101,12 @@ pub async fn write(state: &Durable, path: &Path) -> io::Result<()> {
         temp_file.as_file().sync_all()?;
         temp_file.persist(path)?;
 
-        // Sync the directory so the rename itself survives a power loss. Windows can't open a
-        // directory with `File::open`, so this only happens on Unix.
+        // Sync the directories so the new directory entries and the rename survive a power loss.
+        // Windows can't open a directory with `File::open`, so this only happens on Unix.
         #[cfg(unix)]
-        std::fs::File::open(&parent)?.sync_all()?;
+        for directory in directories_to_sync {
+            std::fs::File::open(directory)?.sync_all()?;
+        }
 
         Ok(())
     })
