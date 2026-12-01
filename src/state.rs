@@ -4,7 +4,7 @@ use std::{
     fs::create_dir_all,
     io::{self, Write},
     net::SocketAddr,
-    path::{Path, PathBuf},
+    path::Path,
 };
 use tempfile::NamedTempFile;
 use tokio::{fs::File, io::AsyncReadExt, task::spawn_blocking};
@@ -69,42 +69,42 @@ pub async fn write(state: &Durable, path: &Path) -> io::Result<()> {
     // These file operations block, so they run off the async runtime's worker threads.
     let path = path.to_owned();
     spawn_blocking(move || {
-        // Determine the state file's directory, where an empty path refers to the working
-        // directory. The `unwrap` is safe due to [ref:data_file_path_has_parent].
-        let non_empty = |directory: &Path| {
-            if directory.as_os_str().is_empty() {
-                PathBuf::from(".")
-            } else {
-                directory.to_owned()
-            }
-        };
-        let parent = non_empty(path.parent().unwrap());
+        // List the state file's directory followed by its ancestors, where an empty path refers to
+        // the working directory. The `unwrap` is safe due to [ref:data_file_path_has_parent].
+        let directories: Vec<&Path> = path
+            .parent()
+            .unwrap()
+            .ancestors()
+            .map(|directory| {
+                if directory.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    directory
+                }
+            })
+            .collect();
 
-        // Find the directories to sync after the state file is replaced: the state file's
-        // directory, which the rename changes, and each directory that gains an entry when a
-        // missing descendant is created. This stops at the first ancestor that already exists.
-        let mut directories_to_sync = vec![parent.clone()];
-        let mut directory = parent.clone();
-        while !directory.exists() {
-            let Some(ancestor) = directory.parent() else {
-                break;
-            };
-            directory = non_empty(ancestor);
-            directories_to_sync.push(directory.clone());
-        }
+        // Count the directories that don't exist yet. Creating each one adds an entry to the
+        // directory above it.
+        #[cfg(unix)]
+        let missing = directories
+            .iter()
+            .take_while(|directory| !directory.exists())
+            .count();
 
         // Create the missing directories, then durably write a temporary file and rename it over
         // the state file.
-        create_dir_all(&parent)?;
-        let mut temp_file = NamedTempFile::new_in(&parent)?;
+        create_dir_all(directories[0])?;
+        let mut temp_file = NamedTempFile::new_in(directories[0])?;
         temp_file.write_all(&payload)?;
         temp_file.as_file().sync_all()?;
-        temp_file.persist(path)?;
+        temp_file.persist(&path)?;
 
-        // Sync the directories so the new directory entries and the rename survive a power loss.
-        // Windows can't open a directory with `File::open`, so this only happens on Unix.
+        // Sync the state file's directory, which the rename changed, and each directory that
+        // gained an entry, so they survive a power loss. Windows can't open a directory with
+        // `File::open`, so this only happens on Unix.
         #[cfg(unix)]
-        for directory in directories_to_sync {
+        for directory in directories.iter().take(missing + 1) {
             std::fs::File::open(directory)?.sync_all()?;
         }
 
