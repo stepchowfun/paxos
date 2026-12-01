@@ -66,20 +66,20 @@ pub async fn write(state: &Durable, path: &Path) -> io::Result<()> {
     // The `unwrap` is safe because serialization should never fail.
     let payload = serde_json::to_vec(&state).unwrap();
 
-    // Determine the state file's directory, where an empty path refers to the working directory.
-    // The `unwrap` is safe due to [ref:data_file_path_has_parent].
-    let non_empty = |directory: &Path| {
-        if directory.as_os_str().is_empty() {
-            PathBuf::from(".")
-        } else {
-            directory.to_owned()
-        }
-    };
-    let parent = non_empty(path.parent().unwrap());
-    let path = path.to_owned();
-
     // These file operations block, so they run off the async runtime's worker threads.
+    let path = path.to_owned();
     spawn_blocking(move || {
+        // Determine the state file's directory, where an empty path refers to the working
+        // directory. The `unwrap` is safe due to [ref:data_file_path_has_parent].
+        let non_empty = |directory: &Path| {
+            if directory.as_os_str().is_empty() {
+                PathBuf::from(".")
+            } else {
+                directory.to_owned()
+            }
+        };
+        let parent = non_empty(path.parent().unwrap());
+
         // Find the directories to sync after the state file is replaced: the state file's
         // directory, which the rename changes, and each directory that gains an entry when a
         // missing descendant is created. This stops at the first ancestor that already exists.
