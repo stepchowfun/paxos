@@ -70,14 +70,21 @@ pub async fn write(state: &Durable, path: &Path) -> io::Result<()> {
     let parent = path.parent().unwrap().to_owned();
     let path = path.to_owned();
 
-    // Create the ancestor directories, then durably write a temporary file and rename it over the
-    // state file. These file operations block, so they run off the async runtime's worker threads.
+    // These file operations block, so they run off the async runtime's worker threads.
     spawn_blocking(move || {
+        // Create the ancestor directories, then durably write a temporary file and rename it over
+        // the state file.
         create_dir_all(&parent)?;
-        let mut temp_file = NamedTempFile::new_in(parent)?;
+        let mut temp_file = NamedTempFile::new_in(&parent)?;
         temp_file.write_all(&payload)?;
         temp_file.as_file().sync_all()?;
         temp_file.persist(path)?;
+
+        // Sync the directory so the rename itself survives a power loss. Windows can't open a
+        // directory with `File::open`, so this only happens on Unix.
+        #[cfg(unix)]
+        std::fs::File::open(&parent)?.sync_all()?;
+
         Ok(())
     })
     .await?
