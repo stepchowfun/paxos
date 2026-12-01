@@ -1,9 +1,13 @@
 use serde::{Deserialize, Serialize};
-use std::{cmp::Ordering, io, net::SocketAddr, path::Path};
-use tokio::{
-    fs::{File, create_dir_all},
-    io::{AsyncReadExt, AsyncWriteExt},
+use std::{
+    cmp::Ordering,
+    fs::create_dir_all,
+    io::{self, Write},
+    net::SocketAddr,
+    path::Path,
 };
+use tempfile::NamedTempFile;
+use tokio::{fs::File, io::AsyncReadExt, task::spawn_blocking};
 
 // A representation of a proposal number
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -57,19 +61,26 @@ pub fn initial() -> (Durable, Volatile) {
     )
 }
 
-// Write the state to a file.
+// Write the state to a file atomically, so a crash leaves either the old state or the new state.
 pub async fn write(state: &Durable, path: &Path) -> io::Result<()> {
     // The `unwrap` is safe because serialization should never fail.
     let payload = serde_json::to_vec(&state).unwrap();
 
     // The `unwrap` is safe due to [ref:data_file_path_has_parent].
     let parent = path.parent().unwrap().to_owned();
+    let path = path.to_owned();
 
-    // Create the directories if necessary and write the file.
-    create_dir_all(parent).await?;
-    let mut file = File::create(path).await?;
-    file.write_all(&payload).await?;
-    file.sync_all().await
+    // Create the ancestor directories, then durably write a temporary file and rename it over the
+    // state file. These file operations block, so they run off the async runtime's worker threads.
+    spawn_blocking(move || {
+        create_dir_all(&parent)?;
+        let mut temp_file = NamedTempFile::new_in(parent)?;
+        temp_file.write_all(&payload)?;
+        temp_file.as_file().sync_all()?;
+        temp_file.persist(path)?;
+        Ok(())
+    })
+    .await?
 }
 
 // Read the state from a file.
@@ -94,8 +105,32 @@ pub async fn read(path: &Path) -> io::Result<Durable> {
 
 #[cfg(test)]
 mod tests {
-    use crate::state::ProposalNumber;
-    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use crate::state::{ProposalNumber, initial, read, write};
+    use std::{
+        fs::read_dir,
+        io,
+        net::{IpAddr, Ipv4Addr, SocketAddr},
+    };
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn write_replaces_state_without_leaving_temporary_files() -> io::Result<()> {
+        // Place the state file in a directory that doesn't exist yet.
+        let directory = tempdir()?;
+        let path = directory.path().join("data").join("state");
+        let (mut state, _) = initial();
+
+        // Create the state file, then replace it.
+        write(&state, &path).await?;
+        state.next_round = 42;
+        write(&state, &path).await?;
+
+        // Only the latest state remains, and the temporary files are gone.
+        assert_eq!(read(&path).await?.next_round, 42);
+        assert_eq!(read_dir(path.parent().unwrap())?.count(), 1);
+
+        Ok(())
+    }
 
     #[test]
     fn proposal_ord_round() {
