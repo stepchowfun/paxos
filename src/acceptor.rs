@@ -1,4 +1,3 @@
-// Import the HTTP types and shared state used by the acceptor.
 use crate::state::{self, ProposalNumber};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
