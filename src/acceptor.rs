@@ -9,7 +9,6 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use log::{debug, error, info, trace};
 use serde::{Deserialize, Serialize};
 use std::{
-    convert::Infallible,
     io::{self, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -265,7 +264,7 @@ pub async fn acceptor(
                                 Ok(response) => Ok(response),
                                 Err(error) => {
                                     error!("{error}");
-                                    Ok::<_, Infallible>(
+                                    Ok::<_, !>(
                                         Response::builder()
                                             .status(StatusCode::INTERNAL_SERVER_ERROR)
                                             .body(Full::new(Bytes::from(error.to_string())))
