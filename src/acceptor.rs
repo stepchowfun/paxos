@@ -131,7 +131,7 @@ fn choose(
     ChooseResponse {}
 }
 
-// Context shared by the HTTP handlers.
+// Context shared by the HTTP handlers
 #[derive(Clone)]
 struct Context {
     state: Arc<RwLock<(state::Durable, state::Volatile)>>,
