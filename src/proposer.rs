@@ -3,11 +3,12 @@ use crate::{
         ACCEPT_ENDPOINT, AcceptRequest, AcceptResponse, CHOOSE_ENDPOINT, ChooseRequest,
         ChooseResponse, PREPARE_ENDPOINT, PrepareRequest, PrepareResponse,
     },
-    rpc::{broadcast_quorum, new_client, try_to_broadcast},
+    rpc::{broadcast_quorum, try_to_broadcast},
     state::{self, ProposalNumber},
 };
 use log::debug;
 use rand::RngExt;
+use reqwest::Client;
 use std::{io, net::SocketAddr, path::Path, sync::Arc, time::Duration};
 use tokio::{sync::RwLock, time::sleep};
 
@@ -30,15 +31,13 @@ fn generate_proposal_number(
 
 // Propose a value to the cluster.
 pub async fn propose(
+    client: &Client,
     state: Arc<RwLock<(state::Durable, state::Volatile)>>,
     data_file_path: &Path,
     nodes: &[SocketAddr],
     node_index: usize,
     original_value: Option<&str>,
 ) -> Result<(), io::Error> {
-    // Create an HTTP client.
-    let client = new_client();
-
     // Retry until the protocol succeeds.
     loop {
         // Generate a new proposal number.
@@ -57,7 +56,7 @@ pub async fn propose(
             yaml_serde::to_string(&proposal_number).unwrap(),
         );
         let prepare_responses = broadcast_quorum::<PrepareResponse>(
-            &client,
+            client,
             nodes,
             PREPARE_ENDPOINT,
             &PrepareRequest {
@@ -95,7 +94,7 @@ pub async fn propose(
             yaml_serde::to_string(&proposal_number).unwrap(),
         );
         let accept_responses = broadcast_quorum::<AcceptResponse>(
-            &client,
+            client,
             nodes,
             ACCEPT_ENDPOINT,
             &AcceptRequest {
@@ -123,7 +122,7 @@ pub async fn propose(
             // The protocol succeeded. Notify all the nodes and return.
             debug!("Consensus achieved. Notifying all the nodes.");
             try_to_broadcast::<ChooseResponse>(
-                &client,
+                client,
                 nodes,
                 CHOOSE_ENDPOINT,
                 &ChooseRequest { value: new_value },

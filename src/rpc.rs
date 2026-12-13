@@ -1,12 +1,6 @@
-use bytes::Bytes;
 use futures::{StreamExt, stream::FuturesUnordered};
-use http_body_util::{BodyExt, Full};
-use hyper::{Method, Request};
-use hyper_util::{
-    client::legacy::{Client, connect::HttpConnector},
-    rt::TokioExecutor,
-};
 use log::debug;
+use reqwest::{Client, redirect::Policy};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{cmp::min, io, net::SocketAddr};
 use tokio::time::{Duration, sleep};
@@ -16,52 +10,45 @@ const EXPONENTIAL_BACKOFF_MIN: Duration = Duration::from_millis(50);
 const EXPONENTIAL_BACKOFF_MAX: Duration = Duration::from_secs(1);
 const EXPONENTIAL_BACKOFF_MULTIPLIER: u32 = 2;
 
-pub type HttpClient = Client<HttpConnector, Full<Bytes>>;
-
-// Create an HTTP client for Paxos RPC requests.
-pub fn new_client() -> HttpClient {
-    Client::builder(TokioExecutor::new()).build(HttpConnector::new())
+// Create an HTTP client that sends RPCs directly to the configured peers.
+pub fn new_client() -> io::Result<Client> {
+    Client::builder()
+        .no_proxy()
+        .redirect(Policy::none())
+        .build()
+        .map_err(io::Error::other)
 }
 
 // Send a request without retries.
 async fn try_to_send<T: DeserializeOwned>(
-    client: &HttpClient,
+    client: &Client,
     node: SocketAddr,
     endpoint: &str,
     payload: &impl Serialize,
 ) -> io::Result<T> {
+    // Send the JSON request to the peer.
     let response = client
-        .request(
-            Request::builder()
-                .method(Method::POST)
-                .uri(format!("http://{node}{endpoint}"))
-                // The `unwrap` is safe because serialization should never fail.
-                .body(Full::new(Bytes::from(serde_json::to_vec(payload).unwrap())))
-                .unwrap(), // Safe since we constructed a well-formed request
-        )
+        .post(format!("http://{node}{endpoint}"))
+        .json(payload)
+        .send()
         .await
-        .map_err(|error| io::Error::other(format!("Unable to send request. Reason: {error}")))?;
+        .map_err(io::Error::other)?;
 
-    let body = response
-        .into_body()
-        .collect()
-        .await
-        .map_err(|error| {
-            io::Error::other(format!("Unable to read response body. Reason: {error}"))
-        })?
-        .to_bytes();
+    // Require a successful status from the peer.
+    let status = response.status();
+    if !status.is_success() {
+        return Err(io::Error::other(format!(
+            "Peer {node} returned {status} for {endpoint}.",
+        )));
+    }
 
-    serde_json::from_slice(&body).map_err(|error| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("Unable to parse response body. Reason: {error}"),
-        )
-    })
+    // Parse the response as the RPC's expected type.
+    response.json().await.map_err(io::Error::other)
 }
 
 // Send a request, retrying with exponential backoff until it succeeds.
 async fn send<T: DeserializeOwned>(
-    client: &HttpClient,
+    client: &Client,
     node: SocketAddr,
     endpoint: &str,
     payload: &impl Serialize,
@@ -93,7 +80,7 @@ async fn send<T: DeserializeOwned>(
 
 // Send a request to all nodes without retries. Return once all responses come in.
 pub async fn try_to_broadcast<T: DeserializeOwned>(
-    client: &HttpClient,
+    client: &Client,
     nodes: &[SocketAddr],
     endpoint: &str,
     payload: &impl Serialize,
@@ -108,7 +95,7 @@ pub async fn try_to_broadcast<T: DeserializeOwned>(
 
 // Send a request to all nodes with retries. Return once a majority of responses come in.
 pub async fn broadcast_quorum<T: DeserializeOwned>(
-    client: &HttpClient,
+    client: &Client,
     nodes: &[SocketAddr],
     endpoint: &str,
     payload: &impl Serialize,

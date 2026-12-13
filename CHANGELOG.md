@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-12
+
+### Changed
+
+- Paxos now uses Axum to serve HTTP requests and Reqwest to send RPCs to peers. Upgrade all nodes together because the new server requires a JSON content type for RPC requests.
+- RPC request bodies are now limited to 2 MiB.
+
 ## [1.1.1] - 2026-11-30
 
 ### Fixed

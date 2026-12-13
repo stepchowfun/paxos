@@ -247,8 +247,13 @@ async fn main() {
     if let Err(error) = try_join!(
         acceptor(state.clone(), &settings.data_file_path, settings.address),
         async {
+            // Reuse the HTTP client across proposer iterations.
+            let client = rpc::new_client()?;
+
+            // Run the proposer until the node learns the chosen value.
             loop {
                 propose(
+                    &client,
                     state.clone(),
                     &settings.data_file_path,
                     &settings.nodes,
