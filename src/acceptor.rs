@@ -1,12 +1,11 @@
 use crate::state::{self, ProposalNumber};
-use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
-use hyper::{
-    Method, Request, Response, StatusCode, body::Incoming, header::CONTENT_TYPE,
-    server::conn::http1, service::service_fn,
+use axum::{
+    Json, Router,
+    extract::State,
+    http::{StatusCode, header::CONTENT_TYPE},
+    routing::{get, post},
 };
-use hyper_util::rt::{TokioIo, TokioTimer};
-use log::{debug, error, info, trace};
+use log::{debug, error, info};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Write},
@@ -132,98 +131,69 @@ fn choose(
     ChooseResponse {}
 }
 
-// Context for each service instance
+// Context shared by the HTTP handlers.
 #[derive(Clone)]
 struct Context {
     state: Arc<RwLock<(state::Durable, state::Volatile)>>,
     data_file_path: PathBuf,
 }
 
-// Request handler
-async fn handle_request(
-    context: Context,
-    request: Request<Incoming>,
-) -> Result<Response<Full<Bytes>>, io::Error> {
-    // This macro eliminates some boilerplate in the match expression below.
-    macro_rules! rpc {
-        ($endpoint:ident) => {{
-            // Collect the body into a byte array.
-            let body = request
-                .into_body()
-                .collect()
-                .await
-                .map(|body| body.to_bytes())
-                .map_err(|error| {
-                    io::Error::other(format!("Unable to read request body. Reason: {}", error))
-                })?;
+// Write durable state and log failures before returning an HTTP error.
+async fn persist(context: &Context, state: &state::Durable) -> Result<(), StatusCode> {
+    state::write(state, &context.data_file_path)
+        .await
+        .map_err(|error| {
+            error!(
+                "Unable to write state file `{}`. Reason: {error}",
+                context.data_file_path.display(),
+            );
+            StatusCode::INTERNAL_SERVER_ERROR
+        })
+}
 
-            // Parse the body.
-            let payload = serde_json::from_slice(&body).map_err(|error| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("Unable to parse request body. Reason: {}", error),
-                )
-            })?;
+// Persist the promise before acknowledging the prepare request.
+async fn handle_prepare(
+    State(context): State<Context>,
+    Json(request): Json<PrepareRequest>,
+) -> Result<Json<PrepareResponse>, StatusCode> {
+    let mut guard = context.state.write().await;
+    let response = prepare(&request, &mut guard);
+    persist(&context, &guard.0).await?;
+    Ok(Json(response))
+}
 
-            // Handle the request.
-            let mut guard = context.state.write().await;
-            let response = $endpoint(&payload, &mut guard);
-            crate::state::write(&guard.0, &context.data_file_path).await?;
+// Persist any accepted proposal before acknowledging the accept request.
+async fn handle_accept(
+    State(context): State<Context>,
+    Json(request): Json<AcceptRequest>,
+) -> Result<Json<AcceptResponse>, StatusCode> {
+    let mut guard = context.state.write().await;
+    let response = accept(&request, &mut guard);
+    persist(&context, &guard.0).await?;
+    Ok(Json(response))
+}
 
-            // Serialize the response.
-            Ok(Response::new(Full::new(Bytes::from(
-                serde_json::to_vec(&response).map_err(|error| {
-                    io::Error::other(format!("Unable to serialize response. Reason: {}", error))
-                })?,
-            ))))
-        }};
-    }
+// Record the chosen value in volatile state.
+async fn handle_choose(
+    State(context): State<Context>,
+    Json(request): Json<ChooseRequest>,
+) -> Json<ChooseResponse> {
+    let mut guard = context.state.write().await;
+    Json(choose(&request, &mut guard))
+}
 
-    // Match on the route and handle the request appropriately.
-    match (request.method(), request.uri().path()) {
-        // RPC calls
-        (&Method::POST, PREPARE_ENDPOINT) => rpc![prepare],
-        (&Method::POST, ACCEPT_ENDPOINT) => rpc![accept],
-        (&Method::POST, CHOOSE_ENDPOINT) => rpc![choose],
-
-        // Summary of the program state
-        (&Method::GET, "/") => {
-            // Respond with a representation of the program state. The `unwrap`s
-            // are safe because serialization should never fail.
-            let state = context.state.read().await;
-            let durable_state_repr = yaml_serde::to_string(&state.0).unwrap();
-            let volatile_state_repr = yaml_serde::to_string(&state.1).unwrap();
-            Ok(Response::new(Full::new(Bytes::from(format!(
-                "System operational.\n\n\
-                Durable state:\n\n\
-                {durable_state_repr}\n\n\
-                Volatile state:\n\n\
-                {volatile_state_repr}",
-            )))))
-        }
-
-        // Favicon
-        (&Method::GET, "/favicon.ico") => {
-            // Respond with the favicon.
-            Ok(Response::builder()
-                .header(CONTENT_TYPE, "image/x-icon")
-                .body(Full::new(Bytes::from_static(FAVICON_DATA)))
-                // The `unwrap` is safe since we constructed a well-formed
-                // response.
-                .unwrap())
-        }
-
-        // Catch-all
-        _ => {
-            // Respond with a generic 404 page.
-            Ok(Response::builder()
-                .status(StatusCode::NOT_FOUND)
-                .body(Full::new(Bytes::from_static(b"Not found.")))
-                // The `unwrap` is safe since we constructed a well-formed
-                // response.
-                .unwrap())
-        }
-    }
+// Summarize the durable and volatile state. Serialization is infallible for these types.
+async fn summary(State(context): State<Context>) -> String {
+    let state = context.state.read().await;
+    let durable_state_repr = yaml_serde::to_string(&state.0).unwrap();
+    let volatile_state_repr = yaml_serde::to_string(&state.1).unwrap();
+    format!(
+        "System operational.\n\n\
+        Durable state:\n\n\
+        {durable_state_repr}\n\n\
+        Volatile state:\n\n\
+        {volatile_state_repr}",
+    )
 }
 
 // Entrypoint for the acceptor
@@ -232,61 +202,27 @@ pub async fn acceptor(
     data_file_path: &Path,
     address: SocketAddr,
 ) -> Result<(), io::Error> {
-    // Set up the HTTP server for the acceptor.
-    let context = Context {
-        state,
-        data_file_path: data_file_path.to_owned(),
-    };
+    // Register the RPC and status routes with their shared context.
+    let router = Router::new()
+        .route(PREPARE_ENDPOINT, post(handle_prepare))
+        .route(ACCEPT_ENDPOINT, post(handle_accept))
+        .route(CHOOSE_ENDPOINT, post(handle_choose))
+        .route("/", get(summary))
+        .route(
+            "/favicon.ico",
+            get(|| async { ([(CONTENT_TYPE, "image/x-icon")], FAVICON_DATA) }),
+        )
+        .with_state(Context {
+            state,
+            data_file_path: data_file_path.to_owned(),
+        });
+
+    // Bind the configured socket and announce the server before serving requests.
     let listener = TcpListener::bind(address)
         .await
         .map_err(|error| io::Error::other(format!("Unable to bind socket. Reason: {error}")))?;
-
-    // Tell the user the address of the server.
     info!("Listening on http://{address}/");
-
-    loop {
-        let (stream, _) = listener.accept().await.map_err(|error| {
-            io::Error::other(format!("Unable to accept connection. Reason: {error}"))
-        })?;
-
-        let context = context.clone();
-
-        tokio::spawn(async move {
-            if let Err(error) = http1::Builder::new()
-                .timer(TokioTimer::new())
-                .serve_connection(
-                    TokioIo::new(stream),
-                    service_fn(move |request| {
-                        let context = context.clone();
-
-                        async move {
-                            match handle_request(context, request).await {
-                                Ok(response) => Ok(response),
-                                Err(error) => {
-                                    error!("{error}");
-                                    Ok::<_, !>(
-                                        Response::builder()
-                                            .status(StatusCode::INTERNAL_SERVER_ERROR)
-                                            .body(Full::new(Bytes::from(error.to_string())))
-                                            .unwrap(),
-                                    )
-                                }
-                            }
-                        }
-                    }),
-                )
-                .await
-            {
-                if error.is_incomplete_message() {
-                    // Proposers stop waiting once a quorum responds, which can drop the extra
-                    // in-flight HTTP requests before the peer finishes reading them.
-                    trace!("Connection closed before message completed.");
-                } else {
-                    info!("Connection failed. Reason: {error}");
-                }
-            }
-        });
-    }
+    axum::serve(listener, router).await
 }
 
 #[cfg(test)]

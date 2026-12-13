@@ -1,6 +1,6 @@
 [package]
 name = "paxos"
-version = "1.1.1"
+version = "2.0.0"
 edition = "2024"
 description = "An implementation of single-decree Paxos."
 documentation = "https://github.com/stepchowfun/paxos"
@@ -9,15 +9,13 @@ repository = "https://github.com/stepchowfun/paxos"
 license = "MIT"
 
 [dependencies]
-bytes = "1.12.2"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 clap = { version = "4.6.10", features = ["derive", "wrap_help"] }
 env_logger = "0.11.13"
 futures = "0.3.34"
-http-body-util = "0.1.5"
-hyper = { version = "1.13.1", features = ["client", "http1", "server"] }
-hyper-util = { version = "0.1.22", features = ["client-legacy", "http1", "tokio"] }
 log = "0.4.35"
 rand = "0.10.5"
+reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tempfile = "3.27.0"
