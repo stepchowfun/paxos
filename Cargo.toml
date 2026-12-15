@@ -7,7 +7,7 @@ documentation = "https://github.com/stepchowfun/paxos"
 readme = "README.md"
 repository = "https://github.com/stepchowfun/paxos"
 license = "MIT"
-keywords = ["paxos", "consensus", "distributed-systems", "fault-tolerance", "single-decree-paxos"]
+keywords = ["consensus", "distributed-systems", "fault-tolerance", "paxos", "single-decree-paxos"]
 
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
