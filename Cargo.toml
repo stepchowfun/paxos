@@ -24,7 +24,7 @@ textwrap = { version = "0.16.4", features = ["smawk", "terminal_size", "unicode-
 yaml_serde = "0.10.7"
 
 [dependencies.tokio]
-version = "1.54.1"
+version = "1.54.2"
 features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"]
 
 [lints]
