@@ -1,0 +1,54 @@
+.TH PAXOS 1 2026-12-21 "Paxos"
+.SH NAME
+paxos \- run a node in a single-decree Paxos cluster
+.SH SYNOPSIS
+.B paxos
+.RI [ options ]
+.B \-\-node
+.I index
+.SH DESCRIPTION
+.B paxos
+runs one node in a cluster whose membership is defined in a YAML configuration
+file. Each instance selects its node by zero-based index. A node can propose a
+value to the cluster and prints the chosen value to standard output.
+.SH OPTIONS
+.TP
+.BI \-n ", \-\-node " index
+Choose the node index in the configuration. This option is required.
+.TP
+.BI \-x ", \-\-propose " value
+Propose a value to the cluster.
+.TP
+.BI \-c ", \-\-config\-file " path
+Read the cluster configuration from
+.IR path .
+The default is
+.IR config.yml
+in the working directory.
+.TP
+.BI \-d ", \-\-data\-dir " path
+Store persistent state in
+.IR path .
+The default is
+.IR data .
+.TP
+.BI \-i ", \-\-ip " address
+Override the node's configured listen address.
+.TP
+.BI \-p ", \-\-port " port
+Override the node's configured listen port.
+.TP
+.BR \-h ", " \-\-help
+Print help.
+.TP
+.BR \-v ", " \-\-version
+Print the version.
+.SH EXAMPLES
+From the directory containing the example configuration, run these commands in
+separate terminals.
+.PP
+.nf
+paxos \-\-node 0 \-\-propose foo
+paxos \-\-node 1 \-\-propose bar
+paxos \-\-node 2 \-\-propose baz
+.fi

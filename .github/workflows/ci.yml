@@ -258,5 +258,6 @@ jobs:
           'artifacts/paxos-x86_64-apple-darwin' \
           'artifacts/paxos-aarch64-apple-darwin' \
           'artifacts/paxos-x86_64-pc-windows-msvc.exe' \
-          'artifacts/paxos-aarch64-pc-windows-msvc.exe'
+          'artifacts/paxos-aarch64-pc-windows-msvc.exe' \
+          'man/paxos.1'
         echo "Created release v$VERSION."
